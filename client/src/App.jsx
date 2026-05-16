@@ -1,18 +1,32 @@
 import React, { useEffect, useMemo, useState } from "react";
 
 const API_URL = import.meta.env.VITE_API_URL || "";
+const PASSWORD_STORAGE_KEY = "teacher_reading_app_password";
+const HISTORY_STORAGE_KEY = "teacher_reading_history_v1";
 
 const emptyForm = {
   title: "",
   source: "",
   readingGoal: "深度精读",
   level: "教师专业提升",
+  modelChoice: "deepseek-v4-flash",
   article: ""
 };
 
+function loadHistory() {
+  try {
+    return JSON.parse(localStorage.getItem(HISTORY_STORAGE_KEY) || "[]");
+  } catch {
+    return [];
+  }
+}
+
+function saveHistory(history) {
+  localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history.slice(0, 20)));
+}
+
 function splitIntoModules(markdown) {
   if (!markdown) return [];
-
   const lines = markdown.split("\n");
   const modules = [];
   let current = null;
@@ -20,10 +34,7 @@ function splitIntoModules(markdown) {
   for (const line of lines) {
     if (/^#\s+\d+\./.test(line.trim())) {
       if (current) modules.push(current);
-      current = {
-        title: line.replace(/^#\s*/, "").trim(),
-        content: []
-      };
+      current = { title: line.replace(/^#\s*/, "").trim(), content: [] };
     } else if (current) {
       current.content.push(line);
     } else if (line.trim()) {
@@ -40,34 +51,33 @@ function formatMarkdownLite(text) {
     .split("\n")
     .map((line, index) => {
       const trimmed = line.trim();
-
       if (!trimmed) return <br key={index} />;
-
-      if (/^##\s+/.test(trimmed)) {
-        return <h3 key={index}>{trimmed.replace(/^##\s+/, "")}</h3>;
-      }
-
-      if (/^-\s+/.test(trimmed)) {
-        return <p className="bullet" key={index}>{trimmed}</p>;
-      }
-
+      if (/^##\s+/.test(trimmed)) return <h3 key={index}>{trimmed.replace(/^##\s+/, "")}</h3>;
+      if (/^-\s+/.test(trimmed)) return <p className="bullet" key={index}>{trimmed}</p>;
       return <p key={index}>{line}</p>;
     });
 }
 
+function getArticlePreview(text) {
+  const clean = String(text || "").replace(/\s+/g, " ").trim();
+  return clean.length > 100 ? `${clean.slice(0, 100)}...` : clean;
+}
+
 export default function App() {
   const [form, setForm] = useState(emptyForm);
+  const [password, setPassword] = useState(() => localStorage.getItem(PASSWORD_STORAGE_KEY) || "");
+  const [rememberPassword, setRememberPassword] = useState(true);
   const [result, setResult] = useState("");
   const [meta, setMeta] = useState(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState(0);
+  const [history, setHistory] = useState(loadHistory);
 
   const modules = useMemo(() => splitIntoModules(result), [result]);
 
   useEffect(() => {
     if (!loading) return;
-
     setProgress(6);
     const timer = setInterval(() => {
       setProgress((prev) => {
@@ -77,12 +87,45 @@ export default function App() {
         return prev;
       });
     }, 700);
-
     return () => clearInterval(timer);
   }, [loading]);
 
   function updateField(field, value) {
     setForm((prev) => ({ ...prev, [field]: value }));
+  }
+
+  function addToHistory(item) {
+    const next = [
+      {
+        id: Date.now(),
+        createdAt: new Date().toLocaleString(),
+        ...item
+      },
+      ...history
+    ].slice(0, 20);
+
+    setHistory(next);
+    saveHistory(next);
+  }
+
+  function loadRecord(record) {
+    setForm(record.form);
+    setResult(record.result || "");
+    setMeta(record.meta || null);
+    setError("");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function deleteRecord(id) {
+    const next = history.filter((item) => item.id !== id);
+    setHistory(next);
+    saveHistory(next);
+  }
+
+  function clearHistory() {
+    if (!confirm("确定清空全部历史记录吗？")) return;
+    setHistory([]);
+    saveHistory([]);
   }
 
   async function analyze() {
@@ -92,31 +135,43 @@ export default function App() {
     setMeta(null);
     setProgress(8);
 
+    if (rememberPassword) {
+      localStorage.setItem(PASSWORD_STORAGE_KEY, password);
+    } else {
+      localStorage.removeItem(PASSWORD_STORAGE_KEY);
+    }
+
     try {
       const res = await fetch(`${API_URL}/api/analyze`, {
         method: "POST",
         headers: {
-          "Content-Type": "application/json"
+          "Content-Type": "application/json",
+          "X-App-Password": password
         },
         body: JSON.stringify(form)
       });
 
       const data = await res.json();
 
-      if (!res.ok) {
-        throw new Error(data.error || "请求失败");
-      }
+      if (!res.ok) throw new Error(data.error || "请求失败");
 
       setProgress(100);
       setResult(data.result || "");
       setMeta(data.meta || null);
+
+      addToHistory({
+        form,
+        result: data.result || "",
+        meta: data.meta || null,
+        title: form.title || "未命名文章",
+        preview: getArticlePreview(form.article),
+        model: data.meta?.model || form.modelChoice
+      });
     } catch (err) {
       setError(err.message || "分析失败");
       setProgress(0);
     } finally {
-      setTimeout(() => {
-        setLoading(false);
-      }, 350);
+      setTimeout(() => setLoading(false), 350);
     }
   }
 
@@ -128,7 +183,6 @@ export default function App() {
 
   function downloadMarkdown() {
     if (!result) return;
-
     const blob = new Blob([result], { type: "text/markdown;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -147,16 +201,16 @@ export default function App() {
     setProgress(0);
   }
 
-  const canAnalyze = form.article.trim().length > 0 && !loading;
+  const canAnalyze = form.article.trim().length > 0 && password.trim().length > 0 && !loading;
 
   return (
     <div className="app">
       <header className="hero">
         <div>
-          <p className="eyebrow">DeepSeek API · 简洁学习版</p>
+          <p className="eyebrow">DeepSeek API · 记忆 + 模型选择版</p>
           <h1>高中英语教师外刊精读学习助手</h1>
           <p className="subtitle">
-            输入英文文章，输出四个学习模块：重点单词与短语、长难句分析、文章翻译、文本分析。
+            支持访问密码、模型选择、学习历史记忆。日常用 Flash，重要文章用 Pro。
           </p>
         </div>
       </header>
@@ -164,6 +218,36 @@ export default function App() {
       <main className="layout">
         <section className="panel form-panel">
           <h2>输入文章</h2>
+
+          <label>
+            访问密码
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="输入你设置的 APP_PASSWORD"
+            />
+          </label>
+
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={rememberPassword}
+              onChange={(e) => setRememberPassword(e.target.checked)}
+            />
+            在本机记住密码
+          </label>
+
+          <label>
+            使用模型
+            <select
+              value={form.modelChoice}
+              onChange={(e) => updateField("modelChoice", e.target.value)}
+            >
+              <option value="deepseek-v4-flash">Flash：更快、更省钱</option>
+              <option value="deepseek-v4-pro">Pro：质量更好、更适合重要文章</option>
+            </select>
+          </label>
 
           <label>
             文章标题，可选
@@ -186,10 +270,7 @@ export default function App() {
           <div className="grid-2">
             <label>
               阅读目标
-              <select
-                value={form.readingGoal}
-                onChange={(e) => updateField("readingGoal", e.target.value)}
-              >
+              <select value={form.readingGoal} onChange={(e) => updateField("readingGoal", e.target.value)}>
                 <option>快速理解文章</option>
                 <option>深度精读</option>
                 <option>备课前理解</option>
@@ -201,10 +282,7 @@ export default function App() {
 
             <label>
               难度定位
-              <select
-                value={form.level}
-                onChange={(e) => updateField("level", e.target.value)}
-              >
+              <select value={form.level} onChange={(e) => updateField("level", e.target.value)}>
                 <option>高中基础</option>
                 <option>高中进阶</option>
                 <option>高考阅读拓展</option>
@@ -227,9 +305,7 @@ export default function App() {
             <button className="primary" onClick={analyze} disabled={!canAnalyze}>
               {loading ? "正在分析..." : "开始分析"}
             </button>
-            <button onClick={clearForm} disabled={loading}>
-              清空
-            </button>
+            <button onClick={clearForm} disabled={loading}>清空</button>
           </div>
 
           {loading && (
@@ -248,7 +324,7 @@ export default function App() {
           {error && <div className="error">{error}</div>}
 
           <div className="hint">
-            如果给别人使用，请部署到公网平台。公网使用会消耗你的 DeepSeek API 余额。
+            学习历史保存在当前浏览器。换电脑不会同步；要跨设备同步需要后续加登录和数据库。
           </div>
         </section>
 
@@ -258,23 +334,19 @@ export default function App() {
               <h2>学习结果</h2>
               {meta && (
                 <p className="meta">
-                  模型：{meta.model} ｜ 接口：{meta.baseURL}
+                  模型：{meta.model} ｜ 今日本网络已用：{meta.usedTodayByIp}/{meta.dailyLimitPerIp}
                 </p>
               )}
             </div>
             <div className="actions small">
-              <button onClick={copyResult} disabled={!result}>
-                复制
-              </button>
-              <button onClick={downloadMarkdown} disabled={!result}>
-                导出 Markdown
-              </button>
+              <button onClick={copyResult} disabled={!result}>复制</button>
+              <button onClick={downloadMarkdown} disabled={!result}>导出 Markdown</button>
             </div>
           </div>
 
           {!result && !loading && (
             <div className="empty">
-              粘贴英文文章后点击“开始分析”。结果会按四个模块卡片展示，方便学习。
+              输入访问密码和英文文章后点击“开始分析”。结果会按四个模块卡片展示。
             </div>
           )}
 
@@ -290,14 +362,39 @@ export default function App() {
               {modules.map((module, index) => (
                 <article className="module-card" key={`${module.title}-${index}`}>
                   <h2>{module.title}</h2>
-                  <div className="module-content">
-                    {formatMarkdownLite(module.content.join("\n"))}
-                  </div>
+                  <div className="module-content">{formatMarkdownLite(module.content.join("\n"))}</div>
                 </article>
               ))}
             </div>
           )}
         </section>
+
+        <aside className="panel history-panel">
+          <div className="history-head">
+            <h2>学习记忆</h2>
+            <button onClick={clearHistory} disabled={history.length === 0}>清空</button>
+          </div>
+
+          {history.length === 0 && (
+            <div className="history-empty">
+              暂无历史。分析成功后会自动保存最近 20 条。
+            </div>
+          )}
+
+          <div className="history-list">
+            {history.map((record) => (
+              <div className="history-card" key={record.id}>
+                <strong>{record.title}</strong>
+                <p>{record.preview}</p>
+                <span>{record.createdAt} ｜ {record.model}</span>
+                <div className="history-actions">
+                  <button onClick={() => loadRecord(record)}>加载</button>
+                  <button onClick={() => deleteRecord(record.id)}>删除</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </aside>
       </main>
     </div>
   );

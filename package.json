@@ -1,15 +1,13 @@
 {
-  "name": "teacher-reading-deepseek-deploy-ready",
-  "version": "3.0.0",
+  "name": "teacher-reading-deepseek-memory-model",
+  "version": "5.0.0",
   "private": true,
-  "description": "高中英语教师外刊精读学习助手：DeepSeek API、简洁输出、进度条、可部署到公网。",
+  "description": "高中英语教师外刊精读学习助手：DeepSeek API、访问密码、次数限制、学习记忆、模型选择。",
   "scripts": {
     "install:all": "npm install && npm install --prefix server && npm install --prefix client",
     "dev": "concurrently \"npm run dev --prefix server\" \"npm run dev --prefix client\"",
     "build": "npm install --prefix server && npm install --prefix client && npm run build --prefix client",
-    "start": "npm run start --prefix server",
-    "server": "npm run dev --prefix server",
-    "client": "npm run dev --prefix client"
+    "start": "npm run start --prefix server"
   },
   "devDependencies": {
     "concurrently": "^9.0.0"
